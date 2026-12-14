@@ -1,8 +1,8 @@
-## Interface: 11509, 16001, 20506, 38002, 40402, 50504, 120105
+## Interface: 11509, 16001, 20506, 38002, 40402, 50504, 120105, 120107
 ## Title: ChatEmoji
 ## Notes: Shows emoticons (:) :D <3 xD), :shortcodes: and emoji characters in chat as pictures. /emoji opens the picker.
 ## Author: Ironship
-## Version: 0.2.0
+## Version: 0.2.1
 ## Category: Chat
 ## SavedVariables: ChatEmojiDB
 ## IconTexture: Interface\AddOns\ChatEmoji\Media\1f642.tga

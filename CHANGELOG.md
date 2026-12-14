@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.1
+
+- Declared interface compatibility with Retail 12.1.7 (120107), matching the other addons.
+
 ## 0.2.0
 
 - Chat bubbles above characters show the pictures too. A short time after a say, yell, emote, party or NPC chat event the visible bubbles are read and their text goes through the same converter as the chat lines. Switch: "Chat bubbles" in `/emoji` or `/emoji bubbles on|off`.
