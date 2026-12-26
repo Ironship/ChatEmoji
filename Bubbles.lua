@@ -40,7 +40,10 @@ local function FindString(bubble)
 	end
 end
 
-local function ScanOne(bubble)
+local seenText = setmetatable({}, { __mode = "k" })
+local seenSig = setmetatable({}, { __mode = "k" })
+
+local function ScanOne(bubble, sig)
 	local fs = FindString(bubble)
 	if not fs then
 		return
@@ -49,10 +52,17 @@ local function ScanOne(bubble)
 	if type(text) ~= "string" or (issecretvalue and issecretvalue(text)) then
 		return
 	end
+	if seenText[fs] == text and seenSig[fs] == sig then
+		return
+	end
 	local converted = ns.Convert(text)
 	if converted then
 		fs:SetText(converted)
+		seenText[fs] = converted
+	else
+		seenText[fs] = text
 	end
+	seenSig[fs] = sig
 end
 
 function ns.ScanBubbles()
@@ -64,8 +74,9 @@ function ns.ScanBubbles()
 	if not ok or type(list) ~= "table" then
 		return
 	end
+	local sig = (db.emoticons and 1 or 0) + (db.shortcodes and 2 or 0) + (db.unicode and 4 or 0) + (db.size or 0) * 8
 	for _, bubble in ipairs(list) do
-		local fine, err = pcall(ScanOne, bubble)
+		local fine, err = pcall(ScanOne, bubble, sig)
 		if not fine then
 			ns.lastError = err
 		end
@@ -73,7 +84,7 @@ function ns.ScanBubbles()
 end
 
 local watcher = CreateFrame("Frame")
-local untilTime, elapsed = 0, 0
+local untilTime, elapsed, watching = 0, 0, false
 
 local function OnUpdate(self, dt)
 	elapsed = elapsed + dt
@@ -83,6 +94,7 @@ local function OnUpdate(self, dt)
 	elapsed = 0
 	ns.ScanBubbles()
 	if GetTime() >= untilTime then
+		watching = false
 		self:SetScript("OnUpdate", nil)
 	end
 end
@@ -93,7 +105,10 @@ watcher:SetScript("OnEvent", function(self)
 	end
 	untilTime = GetTime() + WATCH_SECONDS
 	elapsed = STEP -- first look on the next frame
-	self:SetScript("OnUpdate", OnUpdate)
+	if not watching then
+		watching = true
+		self:SetScript("OnUpdate", OnUpdate)
+	end
 end)
 
 for _, event in ipairs(EVENTS) do

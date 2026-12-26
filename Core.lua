@@ -58,14 +58,23 @@ for _, e in ipairs(ns.EMOJI) do
 end
 
 local emoticons = {} -- word -> file
+local emoticonLead1 = {} -- 1-byte exact emoticons (if any)
+local emoticonLead2 = {} -- (b1 * 256 + b2) -> true for 2+ byte emoticons
 ns.missingEmoticons = {}
 for word, name in pairs(ns.EMOTICONS) do
 	if codes[name] then
 		emoticons[word] = codes[name]
+		local len = #word
+		if len == 1 then
+			emoticonLead1[byte(word, 1)] = true
+		elseif len >= 2 then
+			emoticonLead2[byte(word, 1) * 256 + byte(word, 2)] = true
+		end
 	else
 		ns.missingEmoticons[#ns.missingEmoticons + 1] = name
 	end
 end
+local hasSingleEmoticon = next(emoticonLead1) ~= nil
 
 ---------------------------------------------------------------------------------------------------
 -- Markup
@@ -110,11 +119,12 @@ local function Emoticon(w)
 		base, tail = w, ""
 	end
 	-- ":)))" -> ":)": cut the run of the last character down to one
-	local j, last = #base, sub(base, -1)
-	while j > 1 and sub(base, j - 1, j - 1) == last do
+	local baseLen = #base
+	local j, lastByte = baseLen, byte(base, baseLen)
+	while j > 1 and byte(base, j - 1) == lastByte do
 		j = j - 1
 	end
-	if j > 1 and j < #base then
+	if j > 1 and j < baseLen then
 		file = emoticons[sub(base, 1, j)]
 		if file then
 			return file, tail
@@ -178,18 +188,19 @@ end
 
 -- Shortcodes (":joy:") and real emoji characters inside one word. Returns the new word and the
 -- number of pictures put in.
+local wordBuf = {}
 local function ScanWord(w, useCodes, useChars, budget)
 	if not find(w, "[:\226-\244]") then
 		return w, 0
 	end
-	local out, k, p, n, count = {}, 0, 1, #w, 0
+	local k, p, n, count = 0, 1, #w, 0
 	local mark = 1 -- start of the text not yet copied
 	while p <= n and count < budget do
 		local c = byte(w, p)
 		local file, nextp
 		if c == 58 and useCodes then -- ":"
 			local _, e, name = find(w, "^:([%w_%+%-]+):", p)
-			if e and (p == 1 or not find(sub(w, p - 1, p - 1), "%w")) then
+			if e and (p == 1 or not find(w, "^%w", p - 1)) then
 				file = codes[lower(name)]
 				nextp = e + 1
 			end
@@ -199,10 +210,10 @@ local function ScanWord(w, useCodes, useChars, budget)
 		if file then
 			if mark < p then
 				k = k + 1
-				out[k] = sub(w, mark, p - 1)
+				wordBuf[k] = sub(w, mark, p - 1)
 			end
 			k = k + 1
-			out[k] = Markup(file)
+			wordBuf[k] = Markup(file)
 			count = count + 1
 			p = nextp
 			mark = p
@@ -215,18 +226,41 @@ local function ScanWord(w, useCodes, useChars, budget)
 	end
 	if mark <= n then
 		k = k + 1
-		out[k] = sub(w, mark)
+		wordBuf[k] = sub(w, mark)
 	end
-	return concat(out), count
+	local res = concat(wordBuf, "", 1, k)
+	for idx = 1, k do
+		wordBuf[idx] = nil
+	end
+	return res, count
 end
 
 -- Turns the emoticons, shortcodes and emoji characters of a chat line into pictures. Hyperlinks,
 -- colour codes and other escape sequences are copied as they are. Returns nil when nothing changed.
+local outBuf = {}
 function ns.Convert(msg)
 	local db = ns.db
 	local useEmoticons, useCodes, useChars = db.emoticons, db.shortcodes, db.unicode
 	local n = #msg
-	local out, k = {}, 0
+	if n == 0 or not (useEmoticons or useCodes or useChars) then
+		return nil
+	end
+
+	local specialPat, specialPlain
+	if useCodes and useChars then
+		specialPat, specialPlain = "[:\226-\244]", false
+	elseif useCodes then
+		specialPat, specialPlain = ":", true
+	elseif useChars then
+		specialPat, specialPlain = "[\226-\244]", false
+	end
+
+	local nextSpecial = specialPat and find(msg, specialPat, 1, specialPlain) or nil
+	if not useEmoticons and not nextSpecial then
+		return nil
+	end
+
+	local k, mark = 0, 1
 	local i, count = 1, 0
 	local atBoundary = true -- start of the line or just after white space
 
@@ -256,47 +290,77 @@ function ns.Convert(msg)
 			if not stop or stop > n then
 				stop = n
 			end
-			k = k + 1
-			out[k] = sub(msg, i, stop)
 			if nx ~= 99 and nx ~= 114 then -- colour codes do not break a word boundary
 				atBoundary = false
 			end
 			i = stop + 1
+		elseif c == 32 or (c >= 9 and c <= 13) then -- whitespace
+			repeat
+				i = i + 1
+				c = byte(msg, i)
+			until not c or (c ~= 32 and (c < 9 or c > 13))
+			atBoundary = true
 		else
-			local _, e = find(msg, "^%s+", i)
-			if e then
-				k = k + 1
-				out[k] = sub(msg, i, e)
-				i = e + 1
-				atBoundary = true
-			else
-				_, e = find(msg, "^[^%s|]+", i)
+			local s = find(msg, "[ \t\n\r\v\f|]", i)
+			local e = s and s - 1 or n
+			local canEmoticon = false
+			if useEmoticons and atBoundary then
+				if e > i then
+					canEmoticon = emoticonLead2[c * 256 + byte(msg, i + 1)] == true
+				elseif hasSingleEmoticon then
+					canEmoticon = emoticonLead1[c] == true
+				end
+			end
+			if nextSpecial and nextSpecial < i then
+				nextSpecial = find(msg, specialPat, i, specialPlain)
+			end
+			local hasSpecial = nextSpecial ~= nil and nextSpecial <= e
+			if canEmoticon or hasSpecial then
 				local w = sub(msg, i, e)
-				local budget = MAX_PER_MESSAGE - count
-				if budget > 0 then
-					local file, tail
-					if useEmoticons and atBoundary then
-						file, tail = Emoticon(w)
-					end
+				local replaced, added
+				if canEmoticon then
+					local file, tail = Emoticon(w)
 					if file then
-						w = Markup(file) .. tail
-						count = count + 1
-					elseif useCodes or useChars then
-						local added
-						w, added = ScanWord(w, useCodes, useChars, budget)
-						count = count + added
+						replaced = Markup(file) .. tail
+						added = 1
 					end
 				end
-				k = k + 1
-				out[k] = w
-				i = e + 1
-				atBoundary = false
+				if not replaced and hasSpecial then
+					local scanned, nAdded = ScanWord(w, useCodes, useChars, MAX_PER_MESSAGE - count)
+					if nAdded > 0 then
+						replaced = scanned
+						added = nAdded
+					end
+				end
+				if replaced then
+					if mark < i then
+						k = k + 1
+						outBuf[k] = sub(msg, mark, i - 1)
+					end
+					k = k + 1
+					outBuf[k] = replaced
+					count = count + added
+					mark = e + 1
+					if count >= MAX_PER_MESSAGE then
+						break
+					end
+				end
 			end
+			i = e + 1
+			atBoundary = false
 		end
 	end
 
 	if count > 0 then
-		return concat(out)
+		if mark <= n then
+			k = k + 1
+			outBuf[k] = sub(msg, mark)
+		end
+		local result = concat(outBuf, "", 1, k)
+		for idx = 1, k do
+			outBuf[idx] = nil
+		end
+		return result
 	end
 end
 
